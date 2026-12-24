@@ -131,20 +131,7 @@ impl Device {
     }
 
     fn readable_within(&self, timeout: Duration) -> io::Result<bool> {
-        let mut pfd = libc::pollfd { fd: self.file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-        loop {
-            // SAFETY: pfd is a valid pollfd for the duration of the call.
-            let r = unsafe { libc::poll(&mut pfd, 1, ms) };
-            if r < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(e);
-            }
-            return Ok(r > 0);
-        }
+        poll_readable(&self.file, timeout)
     }
 
     /// Drop stale input reports so responses cannot get out of step.
@@ -201,21 +188,45 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// Find `/dev/hidrawN` for the wired screen collection by scanning sysfs.
 pub fn find_screen_interface() -> Option<PathBuf> {
-    let want = format!("HID_ID=0003:0000{VID:04X}:0000{PID_WIRED:04X}");
+    find_interface(&[PID_WIRED], SCREEN_DESCRIPTOR_MARK)
+}
+
+/// The hidraw node of one of our products whose report descriptor contains
+/// `mark` (hex of the usage page/usage items, e.g. "0660ff0961").
+pub fn find_interface(pids: &[u16], mark: &str) -> Option<PathBuf> {
+    let wants: Vec<String> = pids.iter().map(|p| format!("HID_ID=0003:0000{VID:04X}:0000{p:04X}")).collect();
     let mut entries: Vec<_> = fs::read_dir("/sys/class/hidraw").ok()?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let dev = entry.path().join("device");
         let Ok(uevent) = fs::read_to_string(dev.join("uevent")) else { continue };
-        if !uevent.lines().any(|l| l == want) {
+        if !uevent.lines().any(|l| wants.iter().any(|w| w == l)) {
             continue;
         }
         let Ok(desc) = fs::read(dev.join("report_descriptor")) else { continue };
-        if hex(&desc).replace(' ', "").contains(SCREEN_DESCRIPTOR_MARK) {
+        if hex(&desc).replace(' ', "").contains(mark) {
             return Some(Path::new("/dev").join(entry.file_name()));
         }
     }
     None
+}
+
+/// Wait until `file` has a report to read.
+pub fn poll_readable(file: &File, timeout: Duration) -> io::Result<bool> {
+    let mut pfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    loop {
+        // SAFETY: pfd is a valid pollfd for the duration of the call.
+        let r = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if r < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        return Ok(r > 0);
+    }
 }
 
 /// True when the keyboard is plugged in through the 2.4 GHz dongle only.

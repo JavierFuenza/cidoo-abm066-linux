@@ -11,7 +11,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Gauge, Paragraph, Widget, Wrap};
 use ratatui::Frame;
 
-use super::app::{Action, App, Confirm, Interval, Level, Slot, Source2, Tab};
+use super::app::{Action, App, BrowserTarget, Confirm, Interval, Level, Slot, Source2, Tab};
+use crate::keycodes::{self, Category};
 use crate::frames::{LCD_H, LCD_W};
 
 const ACCENT: Color = Color::Rgb(232, 160, 150);
@@ -27,8 +28,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.tab {
         Tab::Screen => draw_screen(f, app, body),
         Tab::Clock => draw_clock(f, app, body),
-        Tab::Keys => draw_soon(f, body, "Mapa de teclas", "Fase 2: ver y cambiar el mapa de teclas y las capas (VIA)."),
-        Tab::Rgb => draw_soon(f, body, "Iluminación RGB", "Fase 3: efectos, colores y brillo, después de comprobar qué acepta el firmware."),
+        Tab::Keys => draw_keys(f, app, body),
+        Tab::Rgb => draw_rgb(f, app, body),
     }
     draw_log(f, app, log);
 
@@ -376,18 +377,6 @@ fn draw_clock(f: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-fn draw_soon(f: &mut Frame, area: Rect, title: &str, text: &str) {
-    let block = panel(title);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    f.render_widget(
-        Paragraph::new(vec![Line::from("Próximamente").bold().fg(ACCENT), Line::from(""), Line::from(text.to_string()).fg(DIM)])
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true }),
-        inner.inner(ratatui::layout::Margin::new(2, inner.height / 3)),
-    );
-}
-
 fn draw_log(f: &mut Frame, app: &App, area: Rect) {
     let block = panel("Registro");
     let inner = block.inner(area);
@@ -413,6 +402,280 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+// ------------------------------------------------------------------- keys
+
+/// Lay buttons out left to right, wrapping onto the next rows of `area`.
+/// Returns how many items did not fit.
+fn button_flow(f: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, Action, bool)>) -> usize {
+    let (mut x, mut y) = (area.x, area.y);
+    for (i, (label, action, primary)) in items.iter().enumerate() {
+        let w = label.chars().count() as u16 + 2;
+        if x + w > area.right() && x > area.x {
+            x = area.x;
+            y += 1;
+        }
+        if y >= area.bottom() {
+            return items.len() - i;
+        }
+        let r = Rect { x, y, width: area.right() - x, height: 1 };
+        let used = button(f, app, r, label, action.clone(), *primary);
+        x += used.width + 1;
+    }
+    0
+}
+
+fn key_style(code: u16, selected: bool) -> Style {
+    if selected {
+        return Style::new().bg(ACCENT).fg(Color::Black).add_modifier(Modifier::BOLD);
+    }
+    match code {
+        keycodes::KC_TRNS => Style::new().bg(Color::Rgb(40, 34, 38)).fg(DIM),
+        keycodes::KC_NO => Style::new().bg(Color::Rgb(30, 25, 28)).fg(Color::Rgb(90, 80, 85)),
+        0x4000..=0x5fff if (keycodes::QK_KB..=0x5f8f).contains(&code) => {
+            Style::new().bg(Color::Rgb(45, 75, 60)).fg(Color::White)
+        }
+        0x4000..=0x5bff | 0x5f10 | 0x5f11 => Style::new().bg(Color::Rgb(50, 60, 100)).fg(Color::White),
+        0x00e0..=0x00e7 => Style::new().bg(Color::Rgb(80, 60, 70)).fg(Color::White),
+        _ => Style::new().bg(BUTTON_BG).fg(Color::White),
+    }
+}
+
+fn draw_keys(f: &mut Frame, app: &mut App, area: Rect) {
+    let [toolbar, board, info, palette] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(8), Constraint::Length(3), Constraint::Length(7)])
+            .areas(area);
+
+    // toolbar: layers + actions
+    let layers = app.keys.keymap.as_ref().map(|k| k.layers.len()).unwrap_or(0);
+    let mut items: Vec<(String, Action, bool)> =
+        (0..layers).map(|l| (format!("Capa {l}"), Action::KeysLayer(l), l == app.keys.layer)).collect();
+    items.push(("↻ Leer".into(), Action::KeysRead, false));
+    if layers > 0 {
+        items.push(("⤓ Exportar".into(), Action::KeysExport, false));
+        items.push(("⤒ Restaurar…".into(), Action::KeysRestore, false));
+    }
+    if app.keys.can_undo() {
+        items.push(("↶ Deshacer (z)".into(), Action::KeysUndo, false));
+    }
+    button_row(f, app, Rect { x: toolbar.x + 1, width: toolbar.width.saturating_sub(1), ..toolbar }, items);
+
+    let block = panel(&app.keys.layout.name.clone());
+    let inner = block.inner(board);
+    f.render_widget(block, board);
+
+    let Some(keymap) = app.keys.keymap.clone() else {
+        let msg = if app.keys.loading {
+            "Leyendo el mapa de teclas…".to_string()
+        } else if let Some(e) = &app.keys.error {
+            format!("⚠ {e}\n\nConecta el teclado (cable o dongle) y pulsa «↻ Leer».")
+        } else {
+            "Pulsa «↻ Leer» para cargar el mapa de teclas.".to_string()
+        };
+        f.render_widget(
+            Paragraph::new(msg).alignment(Alignment::Center).wrap(Wrap { trim: true }).fg(DIM),
+            inner.inner(ratatui::layout::Margin::new(2, inner.height / 3)),
+        );
+        return;
+    };
+
+    // keyboard drawing: each key upright at its (rotated) position
+    let lay = &app.keys.layout;
+    let ux = ((inner.width as f32 / lay.width).floor()).clamp(3.0, 9.0);
+    let lines = lay.lines as f32;
+    let uy = if inner.height as f32 >= lines * 3.0 { 3.0 } else { 2.0 };
+    let total_w = (lay.width * ux).round() as u16;
+    let total_h = (lines * uy).round() as u16;
+    let ox = inner.x + inner.width.saturating_sub(total_w) / 2;
+    let oy = inner.y + inner.height.saturating_sub(total_h) / 2;
+    let layer = app.keys.layer;
+    let selected = app.keys.selected;
+    let mut hits = vec![];
+    let mut order: Vec<&crate::layout::KeyPos> = lay.keys.iter().collect();
+    order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
+    let mut line_end: (u8, u16) = (u8::MAX, 0);
+    for k in order {
+        let mut x = ox + (k.x * ux).round() as u16;
+        // keep a one-column gap from the previous key on the same line
+        if line_end.0 == k.line {
+            x = x.max(line_end.1 + 1);
+        }
+        let y = oy + (k.line as f32 * uy).round() as u16;
+        let w = ((k.w * ux).round() as u16).saturating_sub(1).max(2);
+        let h = (uy as u16).saturating_sub(1).max(1);
+        line_end = (k.line, x + w);
+        let r = Rect { x, y, width: w, height: h }.intersection(inner);
+        if r.is_empty() {
+            continue;
+        }
+        let code = keymap.get(layer, k.row, k.col).unwrap_or(0);
+        let (label, _) = app.keys.describe(code);
+        let label: String = label.chars().take(r.width as usize).collect();
+        let style = key_style(code, selected == Some((k.row, k.col)));
+        let mut lines = vec![Line::from(label)];
+        if r.height > 1 {
+            lines.insert(0, Line::from(""));
+        }
+        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center).style(style), r);
+        hits.push((r, Action::KeySelect(k.row, k.col)));
+    }
+    app.hits.extend(hits);
+
+    // selected key
+    let info_lines = match selected.and_then(|(r, c)| keymap.get(layer, r, c).map(|code| (r, c, code))) {
+        Some((r, c, code)) => {
+            let (label, name) = app.keys.describe(code);
+            vec![
+                Line::from(vec![
+                    Span::styled(format!(" Capa {layer} · tecla {r},{c}: "), Style::new().fg(DIM)),
+                    Span::styled(label, Style::new().fg(ACCENT).bold()),
+                    Span::raw(format!("  {name}  ")),
+                    Span::styled(format!("0x{code:04X}"), Style::new().fg(DIM)),
+                ]),
+                Line::from(" Elige abajo el nuevo valor: se escribe al instante y se puede deshacer.").fg(DIM),
+            ]
+        }
+        None => vec![Line::from(" Haz clic en una tecla del dibujo para cambiarla.").fg(DIM)],
+    };
+    f.render_widget(Paragraph::new(info_lines), Rect { y: info.y + 1, height: 2, ..info });
+
+    // palette: categories + keycodes
+    let block = panel("Asignar");
+    let pin = block.inner(palette);
+    f.render_widget(block, palette);
+    let [cats, codes] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(pin);
+    let cur = app.keys.category;
+    button_row(
+        f,
+        app,
+        cats,
+        Category::ALL.iter().map(|&c| (c.title().to_string(), Action::KeyCategory(c), c == cur)).collect(),
+    );
+    let current = selected.and_then(|(r, c)| keymap.get(layer, r, c));
+    let items = app
+        .keys
+        .palette()
+        .into_iter()
+        .map(|(code, label, _)| (label, Action::KeyAssign(code), Some(code) == current))
+        .collect();
+    let left = button_flow(f, app, Rect { y: codes.y + 1, height: codes.height.saturating_sub(1), ..codes }, items);
+    if left > 0 {
+        f.render_widget(Paragraph::new(format!("(+{left} más: agranda la ventana)")).fg(DIM), Rect { height: 1, ..codes });
+    }
+}
+
+// -------------------------------------------------------------------- rgb
+
+fn level_bar(value: u8, width: u16) -> String {
+    let filled = (value as u32 * width as u32 / 255) as usize;
+    format!("{}{}", "█".repeat(filled), "░".repeat(width as usize - filled))
+}
+
+fn draw_rgb(f: &mut Frame, app: &mut App, area: Rect) {
+    use super::rgb::{effect_name, hsv_to_rgb, RgbChange, PRESETS};
+    let block = panel("Iluminación");
+    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
+    f.render_widget(block, area);
+
+    let Some(l) = app.rgb.lighting else {
+        let msg = if app.rgb.loading {
+            "Leyendo la iluminación…".to_string()
+        } else if let Some(e) = &app.rgb.error {
+            format!("⚠ {e}")
+        } else {
+            String::new()
+        };
+        let [m, b] = Layout::vertical([Constraint::Length(3), Constraint::Length(1)])
+            .areas(inner.inner(ratatui::layout::Margin::new(1, inner.height / 3)));
+        f.render_widget(Paragraph::new(msg).alignment(Alignment::Center).wrap(Wrap { trim: true }).fg(DIM), m);
+        let bw = 10.min(b.width);
+        button_row(f, app, Rect { x: b.x + (b.width - bw) / 2, width: bw, ..b }, vec![("↻ Leer".into(), Action::RgbRead, false)]);
+        return;
+    };
+
+    let [eff_t, eff, _, bri, spd, _, col_t, swatch, presets, hue, sat, _, hint] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(inner);
+
+    f.render_widget(Paragraph::new("Efecto").fg(ACCENT).bold(), eff_t);
+    let effects: Vec<(String, Action, bool)> = app
+        .keys
+        .layout
+        .effects
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (effect_name(e), Action::Rgb(RgbChange::Effect(i as u8)), i as u8 == l.effect))
+        .collect();
+    button_flow(f, app, eff, effects);
+
+    let slider = |f: &mut Frame, app: &mut App, r: Rect, name: &str, v: u8, minus: RgbChange, plus: RgbChange| {
+        let [lab, rest] = Layout::horizontal([Constraint::Length(12), Constraint::Min(10)]).areas(r);
+        f.render_widget(Paragraph::new(name.to_string()).fg(DIM), lab);
+        let bar_w = rest.width.saturating_sub(18).min(40);
+        button_row(
+            f,
+            app,
+            rest,
+            vec![
+                ("−".into(), Action::Rgb(minus), false),
+                (format!("{} {v:>3}", level_bar(v, bar_w)), Action::RgbRead, false),
+                ("+".into(), Action::Rgb(plus), false),
+            ],
+        );
+    };
+    // small values suggest the firmware uses a short speed range
+    let sstep = if l.speed <= 8 { 1 } else { 16 };
+    slider(f, app, bri, "Brillo", l.brightness, RgbChange::Brightness(-16), RgbChange::Brightness(16));
+    slider(f, app, spd, "Velocidad", l.speed, RgbChange::Speed(-sstep), RgbChange::Speed(sstep));
+
+    f.render_widget(Paragraph::new("Color").fg(ACCENT).bold(), col_t);
+    let (r, g, b) = hsv_to_rgb(l.hue, l.sat, 255);
+    f.render_widget(
+        Paragraph::new(format!(" tono {} · saturación {} ", l.hue, l.sat)).style(Style::new().bg(Color::Rgb(r, g, b)).fg(
+            if (r as u32 * 3 + g as u32 * 6 + b as u32) > 1100 { Color::Black } else { Color::White },
+        )),
+        Rect { width: swatch.width.min(40), height: 1, ..swatch },
+    );
+    let mut x = presets.x;
+    let mut hits = vec![];
+    for &(name, h, s) in PRESETS {
+        let (r, g, b) = hsv_to_rgb(h, s, 255);
+        let w = name.chars().count() as u16 + 2;
+        if x + w > presets.right() {
+            break;
+        }
+        let rect = Rect { x, width: w, ..presets };
+        let fg = if (r as u32 * 3 + g as u32 * 6 + b as u32) > 1100 { Color::Black } else { Color::White };
+        f.render_widget(Paragraph::new(format!(" {name} ")).style(Style::new().bg(Color::Rgb(r, g, b)).fg(fg)), rect);
+        hits.push((rect, Action::Rgb(RgbChange::Color(h, s))));
+        x += w + 1;
+    }
+    app.hits.extend(hits);
+    slider(f, app, hue, "Tono", l.hue, RgbChange::Hue(-8), RgbChange::Hue(8));
+    slider(f, app, sat, "Saturación", l.sat, RgbChange::Sat(-16), RgbChange::Sat(16));
+
+    f.render_widget(
+        Paragraph::new(
+            "Cada cambio se aplica y se guarda en el teclado al instante. Algunos efectos usan su propio color y no hacen caso del tono.",
+        )
+        .fg(DIM)
+        .wrap(Wrap { trim: true }),
+        hint,
+    );
+}
+
 // ----------------------------------------------------------------- modals
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -425,8 +688,12 @@ fn draw_browser(f: &mut Frame, app: &mut App) {
     let area = centered(f.area(), 80, f.area().height.saturating_sub(4).max(10));
     f.render_widget(Clear, area);
     let Some(bs) = app.browser.as_mut() else { return };
-    let target = if bs.target == Slot::One { "Custom1" } else { "Custom2" };
-    let block = panel(&format!("Elegir imagen para {target}")).border_style(Style::new().fg(ACCENT));
+    let title = match bs.target {
+        BrowserTarget::Image(Slot::One) => "Elegir imagen para Custom1",
+        BrowserTarget::Image(Slot::Two) => "Elegir imagen para Custom2",
+        BrowserTarget::KeymapBackup => "Elegir respaldo del mapa de teclas",
+    };
+    let block = panel(title).border_style(Style::new().fg(ACCENT));
     let inner = block.inner(area);
     f.render_widget(block, area);
     let [path, list, btns] = Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(1)]).areas(inner);
@@ -484,6 +751,22 @@ fn draw_confirm(f: &mut Frame, app: &mut App, c: Confirm) {
             v.push(Line::from("Se reemplazan Custom1 y Custom2 (lo de fábrica no se recupera).").fg(Color::Yellow));
             v.push(Line::from("No desconectes el cable hasta que termine.").fg(DIM));
             v
+        }
+        Confirm::RestoreKeymap => {
+            let (name, n) = match &app.keys.pending_restore {
+                Some((p, k)) => (
+                    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    app.keys.diff_count(k),
+                ),
+                None => (String::new(), 0),
+            };
+            vec![
+                Line::from("¿Restaurar el mapa de teclas?").bold(),
+                Line::from(name),
+                Line::from(format!("Se cambiarán {n} teclas.")),
+                Line::from(""),
+                Line::from("El mapa actual ya tiene un respaldo automático de esta sesión.").fg(DIM),
+            ]
         }
         Confirm::SyncClock => vec![
             Line::from("¿Escribir la hora del PC en el teclado?").bold(),

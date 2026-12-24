@@ -17,7 +17,10 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::Protocol;
 use ratatui_image::Resize;
 
-use super::browser::Browser;
+use super::browser::{Browser, IMAGE_EXTENSIONS};
+use super::keys::KeysState;
+use super::rgb::{RgbChange, RgbState};
+use crate::keycodes::Category;
 use crate::config::{self, Record};
 use crate::frames::{self, Clip, Options};
 use crate::protocol::{self, Device};
@@ -72,6 +75,13 @@ pub enum Interval {
 pub enum Confirm {
     Upload,
     SyncClock,
+    RestoreKeymap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BrowserTarget {
+    Image(Slot),
+    KeymapBackup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +101,16 @@ pub enum Action {
     ConfirmNo,
     CancelJob,
     BrowserEntry(usize),
+    KeysRead,
+    KeysLayer(usize),
+    KeySelect(u8, u8),
+    KeyCategory(Category),
+    KeyAssign(u16),
+    KeysUndo,
+    KeysExport,
+    KeysRestore,
+    RgbRead,
+    Rgb(RgbChange),
     BrowserUp,
     BrowserClose,
     Quit,
@@ -152,12 +172,14 @@ pub enum Msg {
     Status(Result<(PathBuf, Record), String>),
     Clock(Result<(Record, Record), String>),
     Screen(screen::Event),
+    Keymap(Result<crate::via::Keymap, String>),
+    Lighting(Result<crate::via::Lighting, String>),
     Preview { slot: Slot, key: PreviewKey, frames: Vec<Protocol> },
 }
 
 pub struct BrowserState {
     pub browser: Browser,
-    pub target: Slot,
+    pub target: BrowserTarget,
     pub visible_rows: usize,
 }
 
@@ -177,12 +199,14 @@ pub struct App {
     pub anim: usize,
     last_anim: Instant,
     pub quit: bool,
-    debug: bool,
+    pub keys: KeysState,
+    pub rgb: RgbState,
+    pub(super) debug: bool,
     last_dir: PathBuf,
     /// Terminal graphics (kitty, sixel, iTerm2); None means half-blocks only.
     picker: Option<Picker>,
     previews: HashMap<Slot, PreviewCache>,
-    tx: Sender<Msg>,
+    pub(super) tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
 
@@ -211,6 +235,8 @@ impl App {
             anim: 0,
             last_anim: Instant::now(),
             quit: false,
+            keys: KeysState::default(),
+            rgb: RgbState::default(),
             debug,
             last_dir,
             picker: picker.filter(|p| p.protocol_type() != ProtocolType::Halfblocks),
@@ -229,16 +255,16 @@ impl App {
         self.log.push_front((Local::now().format("%H:%M:%S").to_string(), level, text.into()));
         self.log.truncate(200);
     }
-    pub fn info(&mut self, t: impl Into<String>) {
+    pub(super) fn info(&mut self, t: impl Into<String>) {
         self.push(Level::Info, t)
     }
-    fn ok(&mut self, t: impl Into<String>) {
+    pub(super) fn ok(&mut self, t: impl Into<String>) {
         self.push(Level::Ok, t)
     }
-    fn warn(&mut self, t: impl Into<String>) {
+    pub(super) fn warn(&mut self, t: impl Into<String>) {
         self.push(Level::Warn, t)
     }
-    fn error(&mut self, t: impl Into<String>) {
+    pub(super) fn error(&mut self, t: impl Into<String>) {
         self.push(Level::Error, t)
     }
 
@@ -319,7 +345,39 @@ impl App {
 
     pub fn act(&mut self, action: Action) {
         match action {
-            Action::Tab(t) => self.tab = t,
+            Action::Tab(t) => {
+                self.tab = t;
+                if t == Tab::Keys && self.keys.keymap.is_none() && self.keys.error.is_none() {
+                    self.keys_read();
+                }
+                if t == Tab::Rgb && self.rgb.lighting.is_none() && self.rgb.error.is_none() {
+                    self.rgb_read();
+                }
+            }
+            Action::KeysRead => self.keys_read(),
+            Action::RgbRead => self.rgb_read(),
+            Action::Rgb(c) => self.rgb_change(c),
+            Action::KeysLayer(l) => self.keys.layer = l,
+            Action::KeySelect(r, c) => self.keys.selected = Some((r, c)),
+            Action::KeyCategory(c) => {
+                self.keys.category = c;
+                self.keys.palette_scroll = 0;
+            }
+            Action::KeyAssign(code) => self.keys_assign(code),
+            Action::KeysUndo => self.keys_undo(),
+            Action::KeysExport => self.keys_export(),
+            Action::KeysRestore => {
+                if self.keys.keymap.is_none() {
+                    self.warn("Primero lee el mapa de teclas.");
+                } else {
+                    let dir = crate::data_dir().unwrap_or_else(|| self.last_dir.clone());
+                    self.browser = Some(BrowserState {
+                        browser: Browser::new(&dir, &["json"]),
+                        target: BrowserTarget::KeymapBackup,
+                        visible_rows: 10,
+                    });
+                }
+            }
             Action::Quit => {
                 if self.job.as_ref().is_some_and(|j| j.cancellable) {
                     self.warn("Hay una subida en curso: cancélala antes de salir.");
@@ -328,12 +386,24 @@ impl App {
                 self.quit = true;
             }
             Action::Pick(slot) => {
-                self.browser = Some(BrowserState { browser: Browser::new(&self.last_dir), target: slot, visible_rows: 10 });
+                self.browser = Some(BrowserState {
+                    browser: Browser::new(&self.last_dir, IMAGE_EXTENSIONS),
+                    target: BrowserTarget::Image(slot),
+                    visible_rows: 10,
+                });
             }
             Action::BrowserEntry(i) => {
                 let chosen = self.browser.as_mut().and_then(|b| b.browser.activate(i));
                 if let Some(path) = chosen {
-                    let target = self.browser.take().map(|b| b.target).unwrap_or(Slot::One);
+                    let target = self.browser.take().map(|b| b.target);
+                    let target = match target {
+                        Some(BrowserTarget::Image(s)) => s,
+                        Some(BrowserTarget::KeymapBackup) => {
+                            self.keys_restore_file(&path);
+                            return;
+                        }
+                        None => return,
+                    };
                     if let Some(dir) = path.parent() {
                         self.last_dir = dir.to_owned();
                     }
@@ -390,10 +460,14 @@ impl App {
                     match c {
                         Confirm::Upload => self.start_upload(),
                         Confirm::SyncClock => self.start_sync_clock(),
+                        Confirm::RestoreKeymap => self.keys_restore_apply(),
                     }
                 }
             }
-            Action::ConfirmNo => self.confirm = None,
+            Action::ConfirmNo => {
+                self.confirm = None;
+                self.keys.pending_restore = None;
+            }
             Action::CancelJob => {
                 if let Some(job) = &self.job {
                     job.cancel.store(true, Ordering::Relaxed);
@@ -623,6 +697,8 @@ impl App {
                 }
             }
             Msg::Screen(ev) => self.handle_screen(ev),
+            Msg::Keymap(r) => self.keys_loaded(r),
+            Msg::Lighting(r) => self.rgb_loaded(r),
             Msg::Preview { slot, key, frames } => {
                 if let Some(c) = self.previews.get_mut(&slot)
                     && c.key == key

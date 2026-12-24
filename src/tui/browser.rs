@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const EXTENSIONS: &[&str] = &["gif", "png", "jpg", "jpeg", "webp", "bmp"];
+pub const IMAGE_EXTENSIONS: &[&str] = &["gif", "png", "jpg", "jpeg", "webp", "bmp"];
 
 #[derive(Clone)]
 pub struct Entry {
@@ -18,17 +18,16 @@ pub struct Browser {
     pub selected: usize,
     pub scroll: usize,
     pub error: Option<String>,
+    exts: &'static [&'static str],
 }
 
-pub fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+fn has_extension(path: &Path, exts: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 impl Browser {
-    pub fn new(start: &Path) -> Self {
-        let mut b = Browser { dir: start.to_owned(), entries: vec![], selected: 0, scroll: 0, error: None };
+    pub fn new(start: &Path, exts: &'static [&'static str]) -> Self {
+        let mut b = Browser { dir: start.to_owned(), entries: vec![], selected: 0, scroll: 0, error: None, exts };
         b.load(start.to_owned());
         b
     }
@@ -47,7 +46,7 @@ impl Browser {
                     let is_dir = path.is_dir();
                     if is_dir {
                         dirs.push(Entry { name, path, is_dir });
-                    } else if is_supported(&path) {
+                    } else if has_extension(&path, self.exts) {
                         files.push(Entry { name, path, is_dir });
                     }
                 }

@@ -19,11 +19,16 @@ Configura el teclado **CIDOO ABM066** desde Linux con una interfaz de terminal q
   - Si se pierde una respuesta, reintenta el paquete. Los paquetes de imagen llevan su posición en la memoria, así que reenviarlos no daña nada.
   - Guarda una copia de la configuración en `~/.local/share/cidoo/`.
   - No escribe si el programa de Windows está abierto, por ejemplo bajo Wine.
-- **Próximamente:** el mapa de teclas y las capas mediante VIA, y la iluminación RGB.
+- **Teclas** (protocolo VIA, por cable o con el dongle):
+  - Dibuja el teclado Alice con lo que hace cada tecla en cada capa.
+  - Haz clic en una tecla y elige su nuevo valor en la paleta: letras, F1–F24, navegación, modificadores, multimedia, teclado numérico, capas (MO, TG, TO, OSL, TT, DF), las teclas propias de CIDOO (2.4G, Bluetooth 1–3, control de la pantalla…) y luces.
+  - El cambio se escribe al instante y se vuelve a leer para confirmarlo. Si el firmware no acepta el código, el programa avisa. Se puede deshacer con `z`.
+  - Al leer el mapa guarda un respaldo automático en `~/.local/share/cidoo/`. También puedes exportar el mapa a JSON y restaurarlo desde un archivo.
+- **RGB:** elige el efecto de luz (los 19 del teclado) y ajusta brillo, velocidad y color, con colores predefinidos. Cada cambio se guarda al instante.
 
 ## Requisitos
 
-- Conecta el teclado **por cable USB**, con el interruptor en *WIRED*. Por el dongle de 2.4 GHz la pantalla no se puede configurar.
+- Para la pantalla y el reloj, conecta el teclado **por cable USB**, con el interruptor en *WIRED*. Por el dongle de 2.4 GHz la pantalla no se puede configurar. Las teclas y las luces funcionan por cable y deberían funcionar también con el dongle.
 - Necesitas permiso para usar el dispositivo hidraw sin root. Crea `/etc/udev/rules.d/60-cidoo.rules` con este contenido:
 
   ```
@@ -47,6 +52,7 @@ cargo build --release && install -m 755 target/release/cidoo ~/.local/bin/
 ```sh
 cidoo                 # abre la interfaz
 cidoo mi-animacion.gif  # abre la interfaz con el archivo ya cargado en Custom1
+cidoo --tab=teclas    # abre directamente una pestaña: pantalla, reloj, teclas o rgb
 cidoo --debug 2> /tmp/cidoo.log   # guarda los paquetes enviados y recibidos en /tmp/cidoo.log
 ```
 
@@ -60,6 +66,7 @@ Todo se puede hacer con el mouse. También hay atajos de teclado:
 | `u` | subir al teclado |
 | `h` | sincronizar la hora |
 | `r` | volver a leer el teclado |
+| `z` | deshacer el último cambio de tecla (pestaña Teclas) |
 | `q`, `Esc` | salir (o cancelar el diálogo abierto) |
 
 En el teclado, `Fn+Enter` cambia lo que muestra la pantalla, por ejemplo Custom1 o Custom2.
@@ -100,7 +107,9 @@ La pantalla usa una interfaz HID propia del fabricante (página de uso `0xFF1C`,
 - La imagen se guarda apaisada en 160×96 puntos, en RGB565 big-endian: 320 bytes por fila y relleno al final.
 - Para pasar de la imagen vertical de 96×160 a la memoria: el punto (x, y) de la memoria es el punto (95 − y, x) de la imagen.
 
-Los detalles están en [`src/protocol.rs`](src/protocol.rs), [`src/config.rs`](src/config.rs), [`src/screen.rs`](src/screen.rs) y [`src/frames.rs`](src/frames.rs).
+Las teclas y las luces usan el protocolo VIA versión 9 (página de uso `0xFF60`, uso `0x61`, reportes de 32 bytes), con la numeración antigua de códigos de QMK. Las teclas propias de CIDOO usan los códigos `0x5F80` a `0x5F8B`. La forma del teclado viene de la definición VIA que publica CIDOO ([`assets/abm066-via.json`](assets/abm066-via.json)).
+
+Los detalles están en [`src/protocol.rs`](src/protocol.rs), [`src/config.rs`](src/config.rs), [`src/screen.rs`](src/screen.rs) y [`src/frames.rs`](src/frames.rs), [`src/via.rs`](src/via.rs), [`src/keycodes.rs`](src/keycodes.rs) y [`src/layout.rs`](src/layout.rs).
 
 ## Créditos
 
@@ -109,6 +118,8 @@ Este programa es una implementación nueva, basada en lo que otros descubrieron 
 - [ricardobeat/cidoo-abm066-tool](https://github.com/ricardobeat/cidoo-abm066-tool): documentación del protocolo de la pantalla y pruebas en el teclado real.
 - [irxd/image-custom-tool-cidoo-abm066](https://github.com/irxd/image-custom-tool-cidoo-abm066): primera herramienta para subir imágenes.
 - [geokkjer/abm066-lcd-clock](https://github.com/geokkjer/abm066-lcd-clock): sincronización del reloj.
+- [VIA](https://github.com/the-via/app): protocolo de teclas y luces, tabla de códigos y forma de leer la definición del teclado.
+- CIDOO: definición VIA del ABM066 (`assets/abm066-via.json`), descargada de su sitio web.
 
 No tiene relación con CIDOO. Úsalo bajo tu propio riesgo.
 

@@ -1,5 +1,7 @@
 mod app;
 mod browser;
+mod keys;
+mod rgb;
 mod ui;
 
 use std::io::stdout;
@@ -15,7 +17,14 @@ use ratatui::layout::Position;
 
 use app::{Action, App, Confirm, Slot, Tab};
 
-pub fn run(debug: bool, initial: Option<std::path::PathBuf>) -> Result<()> {
+pub fn run(debug: bool, initial: Option<std::path::PathBuf>, tab: Option<&str>) -> Result<()> {
+    let tab = match tab {
+        None | Some("pantalla") => Tab::Screen,
+        Some("reloj") => Tab::Clock,
+        Some("teclas") => Tab::Keys,
+        Some("rgb") => Tab::Rgb,
+        Some(other) => anyhow::bail!("pestaña desconocida: {other} (usa pantalla, reloj, teclas o rgb)"),
+    };
     let mut terminal = ratatui::init();
     // Ask the terminal which image protocol it speaks (kitty, sixel...)
     // before the event loop starts reading stdin.
@@ -32,6 +41,7 @@ pub fn run(debug: bool, initial: Option<std::path::PathBuf>) -> Result<()> {
     if let Some(path) = initial {
         app.preload(path);
     }
+    app.act(Action::Tab(tab));
     let result = (|| -> Result<()> {
         while !app.quit {
             app.tick();
@@ -129,6 +139,7 @@ fn handle(app: &mut App, ev: Event) {
                 KeyCode::Char('d') => Action::ToggleDither,
                 KeyCode::Char('u') => Action::Ask(Confirm::Upload),
                 KeyCode::Char('h') => Action::Ask(Confirm::SyncClock),
+                KeyCode::Char('z') if app.tab == Tab::Keys => Action::KeysUndo,
                 _ => return,
             };
             app.act(action);
