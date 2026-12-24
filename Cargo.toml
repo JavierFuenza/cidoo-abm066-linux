@@ -1,0 +1,17 @@
+[package]
+name = "cidoo"
+version = "0.1.0"
+edition = "2024"
+description = "TUI con mouse para configurar el teclado CIDOO ABM066 desde Linux (pantalla LCD, reloj)"
+license = "MIT"
+repository = "https://github.com/JavierFuenza/cidoo-abm066-linux"
+keywords = ["keyboard", "cidoo", "hid", "tui", "lcd"]
+categories = ["command-line-utilities", "hardware-support"]
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "png", "jpeg", "webp", "bmp"] }
+libc = "0.2.192"
+ratatui = "0.30.2"
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
