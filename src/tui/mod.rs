@@ -1,6 +1,7 @@
 mod app;
 mod browser;
 mod keys;
+mod macros;
 mod rgb;
 mod ui;
 
@@ -23,7 +24,8 @@ pub fn run(debug: bool, initial: Option<std::path::PathBuf>, tab: Option<&str>) 
         Some("reloj") => Tab::Clock,
         Some("teclas") => Tab::Keys,
         Some("rgb") => Tab::Rgb,
-        Some(other) => anyhow::bail!("pestaña desconocida: {other} (usa pantalla, reloj, teclas o rgb)"),
+        Some("macros") => Tab::Macros,
+        Some(other) => anyhow::bail!("pestaña desconocida: {other} (usa pantalla, reloj, teclas, rgb o macros)"),
     };
     let mut terminal = ratatui::init();
     // Ask the terminal which image protocol it speaks (kitty, sixel...)
@@ -115,6 +117,10 @@ fn handle(app: &mut App, ev: Event) {
                 }
                 return;
             }
+            if app.tab == Tab::Macros && app.macros.editing {
+                edit_macro(app, k.code, k.modifiers);
+                return;
+            }
             if app.busy() {
                 if k.code == KeyCode::Esc {
                     app.act(Action::CancelJob);
@@ -127,6 +133,7 @@ fn handle(app: &mut App, ev: Event) {
                 KeyCode::Char('2') => Action::Tab(Tab::Clock),
                 KeyCode::Char('3') => Action::Tab(Tab::Keys),
                 KeyCode::Char('4') => Action::Tab(Tab::Rgb),
+                KeyCode::Char('5') => Action::Tab(Tab::Macros),
                 KeyCode::Tab => {
                     let i = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
                     Action::Tab(Tab::ALL[(i + 1) % Tab::ALL.len()])
@@ -140,9 +147,36 @@ fn handle(app: &mut App, ev: Event) {
                 KeyCode::Char('u') => Action::Ask(Confirm::Upload),
                 KeyCode::Char('h') => Action::Ask(Confirm::SyncClock),
                 KeyCode::Char('z') if app.tab == Tab::Keys => Action::KeysUndo,
+                KeyCode::Enter | KeyCode::Char('e') if app.tab == Tab::Macros => Action::MacroEdit(true),
+                KeyCode::Char('s') if app.tab == Tab::Macros => Action::MacrosSave,
+                KeyCode::Up if app.tab == Tab::Macros => Action::MacroSelect(app.macros.selected.saturating_sub(1)),
+                KeyCode::Down if app.tab == Tab::Macros => Action::MacroSelect(app.macros.selected + 1),
                 _ => return,
             };
             app.act(action);
+        }
+        _ => {}
+    }
+}
+
+/// Keys while the macro editor has the focus.
+fn edit_macro(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    let m = &mut app.macros;
+    match code {
+        KeyCode::Esc | KeyCode::Enter => m.editing = false,
+        KeyCode::Left => m.move_cursor(-1),
+        KeyCode::Right => m.move_cursor(1),
+        KeyCode::Home => m.cursor_home(),
+        KeyCode::End => m.cursor_end(),
+        KeyCode::Backspace => m.backspace(),
+        KeyCode::Delete => m.delete(),
+        KeyCode::Up | KeyCode::Down => {
+            m.editing = false;
+            let i = if code == KeyCode::Up { m.selected.saturating_sub(1) } else { m.selected + 1 };
+            m.select(i);
+        }
+        KeyCode::Char(c) if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            m.insert(c.encode_utf8(&mut [0; 4]))
         }
         _ => {}
     }

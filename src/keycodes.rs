@@ -12,10 +12,11 @@ pub enum Category {
     Layers,
     Cidoo,
     Lighting,
+    Macros,
 }
 
 impl Category {
-    pub const ALL: [Category; 9] = [
+    pub const ALL: [Category; 10] = [
         Category::Basic,
         Category::Function,
         Category::Navigation,
@@ -25,6 +26,7 @@ impl Category {
         Category::Layers,
         Category::Cidoo,
         Category::Lighting,
+        Category::Macros,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -37,6 +39,7 @@ impl Category {
             Category::Layers => "Capas",
             Category::Cidoo => "CIDOO",
             Category::Lighting => "Luces",
+            Category::Macros => "Macros",
         }
     }
 }
@@ -229,7 +232,7 @@ pub static KEYS: &[Key] = &[
 
 /// Picker entries for a category, including generated layer keys and the
 /// keyboard's own keycodes.
-pub fn palette(category: Category, layers: u8, custom: &[String]) -> Vec<(u16, String, String)> {
+pub fn palette(category: Category, layers: u8, macros: u8, custom: &[String]) -> Vec<(u16, String, String)> {
     let mut v: Vec<(u16, String, String)> = KEYS
         .iter()
         .filter(|k| k.category == category)
@@ -244,6 +247,11 @@ pub fn palette(category: Category, layers: u8, custom: &[String]) -> Vec<(u16, S
                 v.push((QK_ONE_SHOT_LAYER | l, format!("OSL{l}"), format!("Capa {l} para la próxima tecla")));
                 v.push((QK_LAYER_TAP_TOGGLE | l, format!("TT{l}"), format!("Capa {l} al mantener, fija con toques")));
                 v.push((QK_DEF_LAYER | l, format!("DF{l}"), format!("Capa {l} como capa base")));
+            }
+        }
+        Category::Macros => {
+            for m in 0..macros.min(16) as u16 {
+                v.push((QK_MACRO + m, format!("M{m}"), format!("Macro {m} (se edita en la pestaña Macros)")));
             }
         }
         Category::Cidoo => {
@@ -373,8 +381,15 @@ mod tests {
 
     #[test]
     fn layer_palette_generates_every_layer() {
-        let p = palette(Category::Layers, 4, &[]);
+        let p = palette(Category::Layers, 4, 16, &[]);
         assert!(p.iter().any(|(c, l, _)| *c == 0x5103 && l == "MO3"));
         assert!(p.iter().any(|(c, _, _)| *c == 0x5013));
+    }
+
+    #[test]
+    fn macro_palette_follows_the_firmware_count() {
+        let p = palette(Category::Macros, 4, 3, &[]);
+        assert_eq!(p.iter().map(|e| e.0).collect::<Vec<_>>(), vec![QK_MACRO, QK_MACRO + 1, QK_MACRO + 2]);
+        assert_eq!(palette(Category::Macros, 4, 40, &[]).len(), 16);
     }
 }

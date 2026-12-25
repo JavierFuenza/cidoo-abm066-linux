@@ -30,6 +30,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Tab::Clock => draw_clock(f, app, body),
         Tab::Keys => draw_keys(f, app, body),
         Tab::Rgb => draw_rgb(f, app, body),
+        Tab::Macros => draw_macros(f, app, body),
     }
     draw_log(f, app, log);
 
@@ -434,6 +435,7 @@ fn key_style(code: u16, selected: bool) -> Style {
         0x4000..=0x5fff if (keycodes::QK_KB..=0x5f8f).contains(&code) => {
             Style::new().bg(Color::Rgb(45, 75, 60)).fg(Color::White)
         }
+        keycodes::QK_MACRO..=0x5f21 => Style::new().bg(Color::Rgb(85, 55, 105)).fg(Color::White),
         0x4000..=0x5bff | 0x5f10 | 0x5f11 => Style::new().bg(Color::Rgb(50, 60, 100)).fg(Color::White),
         0x00e0..=0x00e7 => Style::new().bg(Color::Rgb(80, 60, 70)).fg(Color::White),
         _ => Style::new().bg(BUTTON_BG).fg(Color::White),
@@ -678,6 +680,165 @@ fn draw_rgb(f: &mut Frame, app: &mut App, area: Rect) {
 
 // ----------------------------------------------------------------- modals
 
+// ----------------------------------------------------------------- macros
+
+/// Quick inserts for the macro editor: (button, text).
+const MACRO_INSERTS: &[(&str, &str)] = &[
+    ("Enter", "{KC_ENT}"),
+    ("Tab", "{KC_TAB}"),
+    ("Esc", "{KC_ESC}"),
+    ("Borrar", "{KC_BSPC}"),
+    ("Ctrl+C", "{KC_LCTL,KC_C}"),
+    ("Ctrl+V", "{KC_LCTL,KC_V}"),
+    ("Ctrl+Z", "{KC_LCTL,KC_Z}"),
+    ("Ctrl+A", "{KC_LCTL,KC_A}"),
+    ("Ctrl+Shift+V", "{KC_LCTL,KC_LSFT,KC_V}"),
+    ("Super", "{KC_LGUI}"),
+    ("{", "\\{"),
+];
+
+fn draw_macros(f: &mut Frame, app: &mut App, area: Rect) {
+    let [list_area, edit_area] = Layout::horizontal([Constraint::Length(34), Constraint::Min(30)]).areas(area);
+
+    // ---- list
+    let block = panel("Macros");
+    let inner = block.inner(list_area);
+    f.render_widget(block, list_area);
+    let [rows, buttons] = Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(inner);
+    let m = &app.macros;
+    if !m.loaded() {
+        let msg = if m.loading {
+            "Leyendo las macros…".to_string()
+        } else if let Some(e) = &m.error {
+            format!("⚠ {e}")
+        } else {
+            String::new()
+        };
+        f.render_widget(Paragraph::new(msg).wrap(Wrap { trim: true }).fg(DIM), rows.inner(ratatui::layout::Margin::new(1, 1)));
+    } else {
+        let visible = rows.height as usize;
+        let first = m.selected.saturating_sub(visible.saturating_sub(1));
+        let mut hits = vec![];
+        for (n, i) in (first..m.count).take(visible).enumerate() {
+            let r = Rect { y: rows.y + n as u16, height: 1, ..rows };
+            let text = &m.drafts[i];
+            let mark = if m.dirty(i) { "●" } else { " " };
+            let preview: String = if text.is_empty() { "(vacía)".into() } else { text.chars().take(r.width as usize).collect() };
+            let style = if i == m.selected {
+                Style::new().bg(ACCENT).fg(Color::Black).add_modifier(Modifier::BOLD)
+            } else if text.is_empty() {
+                Style::new().fg(DIM)
+            } else {
+                Style::new()
+            };
+            let line = Line::from(vec![
+                Span::styled(mark, Style::new().fg(Color::Yellow)),
+                Span::raw(format!("M{i:<3}")),
+                Span::raw(preview),
+            ]);
+            f.render_widget(Paragraph::new(line).style(style), r);
+            hits.push((r, Action::MacroSelect(i)));
+        }
+        app.hits.extend(hits);
+    }
+    let dirty = app.macros.any_dirty() || app.macros.interrupted;
+    let mut items = vec![("↻ Leer".to_string(), Action::MacrosRead, false)];
+    if app.macros.loaded() {
+        items.push(("✔ Guardar (s)".into(), Action::MacrosSave, dirty));
+        items.push(("⤓ Exportar".into(), Action::MacrosExport, false));
+        items.push(("⤒ Restaurar…".into(), Action::MacrosRestore, false));
+    }
+    button_flow(f, app, buttons, items);
+
+    // ---- editor
+    let sel = app.macros.selected;
+    let title = if app.macros.loaded() { format!("Macro M{sel}") } else { "Macro".into() };
+    let block = panel(&title);
+    let inner = block.inner(edit_area).inner(ratatui::layout::Margin::new(1, 0));
+    f.render_widget(block, edit_area);
+    if !app.macros.loaded() {
+        return;
+    }
+    let [field, tools, actions, status, _, steps_area, hint] = Layout::vertical([
+        Constraint::Length(5),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(3),
+    ])
+    .areas(inner);
+
+    let editing = app.macros.editing;
+    let text = app.macros.current().to_string();
+    let field_block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(if editing { ACCENT } else { DIM }))
+        .title(Span::styled(
+            if editing { " Escribiendo — Enter o Esc para terminar " } else { " Clic o Enter para escribir " },
+            Style::new().fg(if editing { ACCENT } else { DIM }),
+        ));
+    let fin = field_block.inner(field);
+    f.render_widget(field_block, field);
+    let mut spans = vec![];
+    for (i, c) in text.chars().chain([' ']).enumerate() {
+        let s = c.to_string();
+        if editing && i == app.macros.cursor {
+            spans.push(Span::styled(s, Style::new().bg(ACCENT).fg(Color::Black)));
+        } else {
+            spans.push(Span::raw(s));
+        }
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)).wrap(Wrap { trim: false }), fin);
+    app.hits.push((field, Action::MacroEdit(true)));
+
+    let inserts: Vec<(String, Action, bool)> =
+        MACRO_INSERTS.iter().map(|(l, t)| (format!("+ {l}"), Action::MacroInsert(t.to_string()), false)).collect();
+    button_flow(f, app, tools, inserts);
+
+    let mut acts = vec![("Vaciar".to_string(), Action::MacroClear, false)];
+    if app.macros.dirty(sel) {
+        acts.push(("Descartar cambios".into(), Action::MacroRevert, false));
+    }
+    button_row(f, app, actions, acts);
+
+    // size and validity
+    let status_line = match app.macros.encode() {
+        Ok(bytes) => {
+            let (used, size) = (bytes.len(), app.macros.size);
+            let color = if used > size { Color::Red } else { DIM };
+            let mut s = vec![Span::styled(format!("Espacio: {used} de {size} bytes"), Style::new().fg(color))];
+            if app.macros.any_dirty() {
+                s.push(Span::styled("  · cambios sin guardar", Style::new().fg(Color::Yellow)));
+            }
+            Line::from(s)
+        }
+        Err((i, e)) => Line::from(Span::styled(format!("⚠ M{i}: {e}"), Style::new().fg(Color::Red))),
+    };
+    f.render_widget(Paragraph::new(status_line), status);
+
+    let lines: Vec<Line> = match super::macros::steps(&text) {
+        Ok(steps) if steps.is_empty() => vec![Line::from("Esta macro está vacía.").fg(DIM)],
+        Ok(steps) => steps
+            .iter()
+            .enumerate()
+            .map(|(n, s)| Line::from(vec![Span::styled(format!("{:>2}. ", n + 1), Style::new().fg(DIM)), Span::raw(s.clone())]))
+            .collect(),
+        Err(e) => vec![Line::from(Span::styled(format!("⚠ {e}"), Style::new().fg(Color::Red)))],
+    };
+    let steps_block = panel("Qué hace");
+    let sin = steps_block.inner(steps_area);
+    f.render_widget(steps_block, steps_area);
+    f.render_widget(Paragraph::new(lines), sin);
+
+    let hint_text = format!(
+        "Texto tal cual, y teclas entre llaves: {{KC_ENT}} toca Enter, {{KC_LCTL,KC_C}} mantiene Ctrl y toca C. \
+         Sin tildes; ñ y Ñ sí. Para usarla, asigna M{sel} a una tecla en Teclas → Macros."
+    );
+    f.render_widget(Paragraph::new(hint_text).wrap(Wrap { trim: true }).fg(DIM), hint);
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
@@ -692,6 +853,7 @@ fn draw_browser(f: &mut Frame, app: &mut App) {
         BrowserTarget::Image(Slot::One) => "Elegir imagen para Custom1",
         BrowserTarget::Image(Slot::Two) => "Elegir imagen para Custom2",
         BrowserTarget::KeymapBackup => "Elegir respaldo del mapa de teclas",
+        BrowserTarget::MacroBackup => "Elegir respaldo de macros",
     };
     let block = panel(title).border_style(Style::new().fg(ACCENT));
     let inner = block.inner(area);

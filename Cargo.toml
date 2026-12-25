@@ -2,7 +2,7 @@
 name = "cidoo"
 version = "0.1.0"
 edition = "2024"
-description = "TUI con mouse para configurar el teclado CIDOO ABM066 desde Linux (pantalla LCD, reloj, teclas, RGB)"
+description = "TUI con mouse para configurar el teclado CIDOO ABM066 desde Linux (pantalla LCD, reloj, teclas, RGB, macros)"
 license = "MIT"
 repository = "https://github.com/JavierFuenza/cidoo-abm066-linux"
 keywords = ["keyboard", "cidoo", "hid", "tui", "lcd"]

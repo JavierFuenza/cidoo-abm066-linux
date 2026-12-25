@@ -19,6 +19,7 @@ use ratatui_image::Resize;
 
 use super::browser::{Browser, IMAGE_EXTENSIONS};
 use super::keys::KeysState;
+use super::macros::MacrosState;
 use super::rgb::{RgbChange, RgbState};
 use crate::keycodes::Category;
 use crate::config::{self, Record};
@@ -32,16 +33,18 @@ pub enum Tab {
     Clock,
     Keys,
     Rgb,
+    Macros,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Screen, Tab::Clock, Tab::Keys, Tab::Rgb];
+    pub const ALL: [Tab; 5] = [Tab::Screen, Tab::Clock, Tab::Keys, Tab::Rgb, Tab::Macros];
     pub fn title(self) -> &'static str {
         match self {
             Tab::Screen => "Pantalla",
             Tab::Clock => "Reloj",
             Tab::Keys => "Teclas",
             Tab::Rgb => "RGB",
+            Tab::Macros => "Macros",
         }
     }
 }
@@ -82,6 +85,7 @@ pub enum Confirm {
 pub enum BrowserTarget {
     Image(Slot),
     KeymapBackup,
+    MacroBackup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +115,15 @@ pub enum Action {
     KeysRestore,
     RgbRead,
     Rgb(RgbChange),
+    MacrosRead,
+    MacroSelect(usize),
+    MacroEdit(bool),
+    MacroInsert(String),
+    MacroClear,
+    MacroRevert,
+    MacrosSave,
+    MacrosExport,
+    MacrosRestore,
     BrowserUp,
     BrowserClose,
     Quit,
@@ -174,6 +187,7 @@ pub enum Msg {
     Screen(screen::Event),
     Keymap(Result<crate::via::Keymap, String>),
     Lighting(Result<crate::via::Lighting, String>),
+    Macros(Result<crate::via::MacroBuffer, String>),
     Preview { slot: Slot, key: PreviewKey, frames: Vec<Protocol> },
 }
 
@@ -201,6 +215,7 @@ pub struct App {
     pub quit: bool,
     pub keys: KeysState,
     pub rgb: RgbState,
+    pub macros: MacrosState,
     pub(super) debug: bool,
     last_dir: PathBuf,
     /// Terminal graphics (kitty, sixel, iTerm2); None means half-blocks only.
@@ -237,6 +252,7 @@ impl App {
             quit: false,
             keys: KeysState::default(),
             rgb: RgbState::default(),
+            macros: MacrosState::default(),
             debug,
             last_dir,
             picker: picker.filter(|p| p.protocol_type() != ProtocolType::Halfblocks),
@@ -353,10 +369,64 @@ impl App {
                 if t == Tab::Rgb && self.rgb.lighting.is_none() && self.rgb.error.is_none() {
                     self.rgb_read();
                 }
+                if t == Tab::Macros && !self.macros.loaded() && self.macros.error.is_none() {
+                    self.macros_read();
+                }
+                if t != Tab::Macros {
+                    self.macros.editing = false;
+                }
             }
             Action::KeysRead => self.keys_read(),
             Action::RgbRead => self.rgb_read(),
             Action::Rgb(c) => self.rgb_change(c),
+            Action::MacrosRead => {
+                if self.macros.any_dirty() {
+                    self.info("Se descartaron los cambios sin guardar.");
+                }
+                self.macros_read();
+            }
+            Action::MacroSelect(i) => self.macros.select(i),
+            Action::MacroEdit(on) => {
+                self.macros.editing = on && self.macros.loaded();
+                if self.macros.editing {
+                    self.macros.cursor_end();
+                }
+            }
+            Action::MacroInsert(t) => {
+                if self.macros.loaded() {
+                    self.macros.insert(&t);
+                    self.macros.editing = true;
+                }
+            }
+            Action::MacroClear => {
+                let i = self.macros.selected;
+                if let Some(d) = self.macros.drafts.get_mut(i) {
+                    d.clear();
+                    self.macros.cursor = 0;
+                }
+            }
+            Action::MacroRevert => {
+                let i = self.macros.selected;
+                if let (Some(d), Some(s)) = (self.macros.drafts.get_mut(i), self.macros.saved.get(i)) {
+                    *d = s.clone();
+                    self.macros.cursor_end();
+                }
+            }
+            Action::MacrosSave => self.macros_save(),
+            Action::MacrosExport => self.macros_export(),
+            Action::MacrosRestore => {
+                if !self.macros.loaded() {
+                    self.warn("Primero lee las macros del teclado.");
+                } else {
+                    self.macros.editing = false;
+                    let dir = crate::data_dir().unwrap_or_else(|| self.last_dir.clone());
+                    self.browser = Some(BrowserState {
+                        browser: Browser::new(&dir, &["json"]),
+                        target: BrowserTarget::MacroBackup,
+                        visible_rows: 10,
+                    });
+                }
+            }
             Action::KeysLayer(l) => self.keys.layer = l,
             Action::KeySelect(r, c) => self.keys.selected = Some((r, c)),
             Action::KeyCategory(c) => {
@@ -383,6 +453,11 @@ impl App {
                     self.warn("Hay una subida en curso: cancélala antes de salir.");
                     return;
                 }
+                if self.macros.any_dirty() && !self.macros.quit_warned {
+                    self.macros.quit_warned = true;
+                    self.warn("Hay macros sin guardar: pulsa «s» para guardarlas o «q» otra vez para salir sin guardar.");
+                    return;
+                }
                 self.quit = true;
             }
             Action::Pick(slot) => {
@@ -400,6 +475,10 @@ impl App {
                         Some(BrowserTarget::Image(s)) => s,
                         Some(BrowserTarget::KeymapBackup) => {
                             self.keys_restore_file(&path);
+                            return;
+                        }
+                        Some(BrowserTarget::MacroBackup) => {
+                            self.macros_restore_file(&path);
                             return;
                         }
                         None => return,
@@ -699,6 +778,7 @@ impl App {
             Msg::Screen(ev) => self.handle_screen(ev),
             Msg::Keymap(r) => self.keys_loaded(r),
             Msg::Lighting(r) => self.rgb_loaded(r),
+            Msg::Macros(r) => self.macros_loaded(r),
             Msg::Preview { slot, key, frames } => {
                 if let Some(c) = self.previews.get_mut(&slot)
                     && c.key == key

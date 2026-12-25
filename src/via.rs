@@ -30,6 +30,11 @@ mod cmd {
     pub const LIGHTING_SET: u8 = 0x07;
     pub const LIGHTING_GET: u8 = 0x08;
     pub const LIGHTING_SAVE: u8 = 0x09;
+    pub const MACRO_GET_COUNT: u8 = 0x0C;
+    pub const MACRO_GET_BUFFER_SIZE: u8 = 0x0D;
+    pub const MACRO_GET_BUFFER: u8 = 0x0E;
+    pub const MACRO_SET_BUFFER: u8 = 0x0F;
+    pub const MACRO_RESET: u8 = 0x10;
     pub const GET_LAYER_COUNT: u8 = 0x11;
     pub const GET_BUFFER: u8 = 0x12;
 }
@@ -167,6 +172,92 @@ impl Via {
         let [hi, lo] = code.to_be_bytes();
         self.command(cmd::SET_KEYCODE, &[layer, row, col, hi, lo])?;
         self.get_key(layer, row, col)
+    }
+}
+
+/// The macro buffer: how many macros there are, its size, its contents.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroBuffer {
+    pub count: u8,
+    pub size: u16,
+    pub bytes: Vec<u8>,
+}
+
+impl MacroBuffer {
+    /// The last byte stays non-zero when a write was interrupted; the
+    /// firmware then ignores every macro.
+    pub fn interrupted(&self) -> bool {
+        self.bytes.last().is_some_and(|&b| b != 0)
+    }
+}
+
+impl Via {
+    /// Macros are stored differently from protocol 11 on.
+    fn check_macro_protocol(&mut self) -> Result<()> {
+        let p = self.protocol_version()?;
+        if p >= 11 {
+            bail!("este firmware usa el protocolo VIA {p}, con otro formato de macros que este programa no soporta");
+        }
+        Ok(())
+    }
+
+    pub fn read_macros(&mut self) -> Result<MacroBuffer> {
+        self.check_macro_protocol()?;
+        let count = self.command(cmd::MACRO_GET_COUNT, &[])?[1];
+        let r = self.command(cmd::MACRO_GET_BUFFER_SIZE, &[])?;
+        let size = u16::from_be_bytes([r[1], r[2]]);
+        let mut bytes = Vec::with_capacity(size as usize);
+        while bytes.len() < size as usize {
+            let off = bytes.len();
+            let n = BUFFER_CHUNK.min(size as usize - off);
+            let [hi, lo] = (off as u16).to_be_bytes();
+            let r = self.command(cmd::MACRO_GET_BUFFER, &[hi, lo, n as u8])?;
+            if r[1] != hi || r[2] != lo {
+                bail!("respuesta VIA para otra posición de las macros");
+            }
+            bytes.extend_from_slice(&r[4..4 + n]);
+        }
+        Ok(MacroBuffer { count, size, bytes })
+    }
+
+    fn macro_write_chunk(&mut self, offset: usize, data: &[u8]) -> Result<()> {
+        let [hi, lo] = (offset as u16).to_be_bytes();
+        let mut args = vec![hi, lo, data.len() as u8];
+        args.extend_from_slice(data);
+        self.command(cmd::MACRO_SET_BUFFER, &args)?;
+        Ok(())
+    }
+
+    /// Replace the whole macro buffer the way VIA does: clear it, mark the
+    /// last byte as "write in progress", write, unmark, then read back.
+    /// Unlike VIA, a failed write keeps the mark, so the firmware ignores
+    /// the half-written macros instead of running them.
+    pub fn write_macros(&mut self, data: &[u8]) -> Result<()> {
+        if data.last() != Some(&0) {
+            bail!("el búfer de macros debe terminar en 0");
+        }
+        self.check_macro_protocol()?;
+        let r = self.command(cmd::MACRO_GET_BUFFER_SIZE, &[])?;
+        let size = u16::from_be_bytes([r[1], r[2]]) as usize;
+        if size == 0 {
+            bail!("este firmware no tiene espacio para macros");
+        }
+        if data.len() > size {
+            bail!("las macros ocupan {} bytes y el teclado tiene {size}", data.len());
+        }
+        self.command(cmd::MACRO_RESET, &[])?;
+        let last = size - 1;
+        self.macro_write_chunk(last, &[0xff])?;
+        for (i, chunk) in data.chunks(BUFFER_CHUNK).enumerate() {
+            self.macro_write_chunk(i * BUFFER_CHUNK, chunk)
+                .context("la escritura quedó a medias; el teclado ignorará las macros hasta guardarlas de nuevo")?;
+        }
+        self.macro_write_chunk(last, &[0x00])?;
+        let back = self.read_macros()?;
+        if back.bytes.get(..data.len()) != Some(data) || back.bytes.last() != Some(&0) {
+            bail!("las macros leídas de vuelta no coinciden con lo escrito");
+        }
+        Ok(())
     }
 }
 

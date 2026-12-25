@@ -21,6 +21,8 @@ pub struct KeysState {
     pub selected: Option<(u8, u8)>,
     pub category: Category,
     pub palette_scroll: usize,
+    /// Macros the firmware has (from the Macros tab; 16 until read).
+    pub macro_count: u8,
     undo: Vec<(usize, u8, u8, u16)>,
     backed_up: bool,
     /// Keymap loaded from a file, waiting for confirmation.
@@ -38,6 +40,7 @@ impl Default for KeysState {
             selected: None,
             category: Category::Basic,
             palette_scroll: 0,
+            macro_count: 16,
             undo: vec![],
             backed_up: false,
             pending_restore: None,
@@ -56,7 +59,7 @@ impl KeysState {
 
     pub fn palette(&self) -> Vec<(u16, String, String)> {
         let layers = self.keymap.as_ref().map(|k| k.layers.len() as u8).unwrap_or(4);
-        keycodes::palette(self.category, layers, &self.layout.custom_keycodes)
+        keycodes::palette(self.category, layers, self.macro_count, &self.layout.custom_keycodes)
     }
 
     /// Number of keys that differ between the current keymap and `other`.

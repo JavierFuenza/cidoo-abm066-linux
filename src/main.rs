@@ -1,12 +1,13 @@
 //! cidoo: configure the CIDOO ABM066 keyboard from Linux.
 //!
 //! Screen images/GIFs and clock: vendor protocol (0xFF1C).
-//! Keymap, layers and RGB: VIA protocol v9 (0xFF60).
+//! Keymap, layers, RGB and macros: VIA protocol v9 (0xFF60).
 
 mod config;
 mod frames;
 mod keycodes;
 mod layout;
+mod macros;
 mod protocol;
 mod screen;
 mod tui;
@@ -35,11 +36,12 @@ fn main() -> anyhow::Result<()> {
             "-h" | "--help" => {
                 println!(
                     "cidoo: configura el teclado CIDOO ABM066 desde Linux (TUI con mouse)\n\n\
-                     Uso: cidoo [--debug] [--tab=pantalla|reloj|teclas|rgb] [IMAGEN_O_GIF]\n\n\
+                     Uso: cidoo [--debug] [--tab=pantalla|reloj|teclas|rgb|macros] [IMAGEN_O_GIF]\n\n\
                      IMAGEN_O_GIF se carga en Custom1 al abrir.\n\
                      Conecta el teclado por cable USB con el interruptor en WIRED.\n\
-                     Atajos: 1-4 pestañas · o/p elegir Custom1/Custom2 · u subir · h sincronizar hora · z deshacer tecla\n\
-                     \x20       r leer teclado · a ajuste · g rotación · d tramado · q salir"
+                     Atajos: 1-5 pestañas · o/p elegir Custom1/Custom2 · u subir · h sincronizar hora · z deshacer tecla\n\
+                     \x20       r leer teclado · a ajuste · g rotación · d tramado · q salir\n\
+                     \x20       Macros: ↑/↓ elegir · Enter o e escribir · s guardar"
                 );
                 return Ok(());
             }

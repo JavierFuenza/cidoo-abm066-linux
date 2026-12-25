@@ -21,14 +21,21 @@ Configura el teclado **CIDOO ABM066** desde Linux con una interfaz de terminal q
   - No escribe si el programa de Windows está abierto, por ejemplo bajo Wine.
 - **Teclas** (protocolo VIA, por cable o con el dongle):
   - Dibuja el teclado Alice con lo que hace cada tecla en cada capa.
-  - Haz clic en una tecla y elige su nuevo valor en la paleta: letras, F1–F24, navegación, modificadores, multimedia, teclado numérico, capas (MO, TG, TO, OSL, TT, DF), las teclas propias de CIDOO (2.4G, Bluetooth 1–3, control de la pantalla…) y luces.
+  - Haz clic en una tecla y elige su nuevo valor en la paleta: letras, F1–F24, navegación, modificadores, multimedia, teclado numérico, capas (MO, TG, TO, OSL, TT, DF), las teclas propias de CIDOO (2.4G, Bluetooth 1–3, control de la pantalla…) luces y macros.
   - El cambio se escribe al instante y se vuelve a leer para confirmarlo. Si el firmware no acepta el código, el programa avisa. Se puede deshacer con `z`.
   - Al leer el mapa guarda un respaldo automático en `~/.local/share/cidoo/`. También puedes exportar el mapa a JSON y restaurarlo desde un archivo.
 - **RGB:** elige el efecto de luz (los 19 del teclado) y ajusta brillo, velocidad y color, con colores predefinidos. Cada cambio se guarda al instante.
+- **Macros** (protocolo VIA):
+  - Edita las macros del teclado como texto, igual que en VIA: `Hola{KC_ENT}` escribe «Hola» y toca Enter; `{KC_LCTL,KC_C}` mantiene Ctrl y toca C.
+  - También acepta `{+KC_LSFT}` y `{-KC_LSFT}` para mantener o soltar una tecla sola, nombres cortos como `{ent}`, `\{` para escribir una llave, y la ñ y la Ñ, que se escriben con la tecla que la distribución `cidoo` convierte en ñ (`KC_NUBS`).
+  - Botones para insertar Enter, Tab, Ctrl+C, Ctrl+V y otras combinaciones, y una lista de lo que hace la macro paso a paso.
+  - Los cambios quedan como borrador hasta que pulsas «Guardar», que reescribe todas las macros y las vuelve a leer para confirmarlas.
+  - Al leerlas guarda un respaldo automático en `~/.local/share/cidoo/`; también se pueden exportar y restaurar.
+  - Para usar una macro, asígnala a una tecla en la pestaña Teclas, categoría Macros. Este protocolo no tiene pausas dentro de las macros ni puede escribir letras con tilde.
 
 ## Requisitos
 
-- Para la pantalla y el reloj, conecta el teclado **por cable USB**, con el interruptor en *WIRED*. Por el dongle de 2.4 GHz la pantalla no se puede configurar. Las teclas y las luces funcionan por cable y deberían funcionar también con el dongle.
+- Para la pantalla y el reloj, conecta el teclado **por cable USB**, con el interruptor en *WIRED*. Por el dongle de 2.4 GHz la pantalla no se puede configurar. Las teclas, las luces y las macros funcionan por cable y deberían funcionar también con el dongle.
 - Necesitas permiso para usar el dispositivo hidraw sin root. Crea `/etc/udev/rules.d/60-cidoo.rules` con este contenido:
 
   ```
@@ -52,7 +59,7 @@ cargo build --release && install -m 755 target/release/cidoo ~/.local/bin/
 ```sh
 cidoo                 # abre la interfaz
 cidoo mi-animacion.gif  # abre la interfaz con el archivo ya cargado en Custom1
-cidoo --tab=teclas    # abre directamente una pestaña: pantalla, reloj, teclas o rgb
+cidoo --tab=teclas    # abre directamente una pestaña: pantalla, reloj, teclas, rgb o macros
 cidoo --debug 2> /tmp/cidoo.log   # guarda los paquetes enviados y recibidos en /tmp/cidoo.log
 ```
 
@@ -60,13 +67,16 @@ Todo se puede hacer con el mouse. También hay atajos de teclado:
 
 | Tecla | Acción |
 |---|---|
-| `1`–`4`, `Tab` | cambiar de pestaña |
+| `1`–`5`, `Tab` | cambiar de pestaña |
 | `o` / `p` | elegir archivo para Custom1 / Custom2 |
 | `a` / `g` / `d` | ajuste / rotación / tramado |
 | `u` | subir al teclado |
 | `h` | sincronizar la hora |
 | `r` | volver a leer el teclado |
 | `z` | deshacer el último cambio de tecla (pestaña Teclas) |
+| `↑` / `↓` | elegir macro (pestaña Macros) |
+| `Enter` o `e` | escribir en la macro; `Enter` o `Esc` para terminar |
+| `s` | guardar las macros en el teclado |
 | `q`, `Esc` | salir (o cancelar el diálogo abierto) |
 
 En el teclado, `Fn+Enter` cambia lo que muestra la pantalla, por ejemplo Custom1 o Custom2.
@@ -107,9 +117,9 @@ La pantalla usa una interfaz HID propia del fabricante (página de uso `0xFF1C`,
 - La imagen se guarda apaisada en 160×96 puntos, en RGB565 big-endian: 320 bytes por fila y relleno al final.
 - Para pasar de la imagen vertical de 96×160 a la memoria: el punto (x, y) de la memoria es el punto (95 − y, x) de la imagen.
 
-Las teclas y las luces usan el protocolo VIA versión 9 (página de uso `0xFF60`, uso `0x61`, reportes de 32 bytes), con la numeración antigua de códigos de QMK. Las teclas propias de CIDOO usan los códigos `0x5F80` a `0x5F8B`. La forma del teclado viene de la definición VIA que publica CIDOO ([`assets/abm066-via.json`](assets/abm066-via.json)).
+Las teclas y las luces usan el protocolo VIA versión 9 (página de uso `0xFF60`, uso `0x61`, reportes de 32 bytes), con la numeración antigua de códigos de QMK. Las teclas propias de CIDOO usan los códigos `0x5F80` a `0x5F8B`. Las macros M0–M15 son `0x5F12` a `0x5F21`; se guardan todas juntas en un búfer, cada una terminada en un byte 0, con texto ASCII y los prefijos 1, 2 y 3 seguidos de un código de tecla para tocarla, mantenerla o soltarla (comandos `0x0C` a `0x10`). La forma del teclado viene de la definición VIA que publica CIDOO ([`assets/abm066-via.json`](assets/abm066-via.json)).
 
-Los detalles están en [`src/protocol.rs`](src/protocol.rs), [`src/config.rs`](src/config.rs), [`src/screen.rs`](src/screen.rs) y [`src/frames.rs`](src/frames.rs), [`src/via.rs`](src/via.rs), [`src/keycodes.rs`](src/keycodes.rs) y [`src/layout.rs`](src/layout.rs).
+Los detalles están en [`src/protocol.rs`](src/protocol.rs), [`src/config.rs`](src/config.rs), [`src/screen.rs`](src/screen.rs) y [`src/frames.rs`](src/frames.rs), [`src/via.rs`](src/via.rs), [`src/keycodes.rs`](src/keycodes.rs), [`src/macros.rs`](src/macros.rs) y [`src/layout.rs`](src/layout.rs).
 
 ## Créditos
 
@@ -118,7 +128,7 @@ Este programa es una implementación nueva, basada en lo que otros descubrieron 
 - [ricardobeat/cidoo-abm066-tool](https://github.com/ricardobeat/cidoo-abm066-tool): documentación del protocolo de la pantalla y pruebas en el teclado real.
 - [irxd/image-custom-tool-cidoo-abm066](https://github.com/irxd/image-custom-tool-cidoo-abm066): primera herramienta para subir imágenes.
 - [geokkjer/abm066-lcd-clock](https://github.com/geokkjer/abm066-lcd-clock): sincronización del reloj.
-- [VIA](https://github.com/the-via/app): protocolo de teclas y luces, tabla de códigos y forma de leer la definición del teclado.
+- [VIA](https://github.com/the-via/app): protocolo de teclas, luces y macros, tabla de códigos y forma de leer la definición del teclado.
 - CIDOO: definición VIA del ABM066 (`assets/abm066-via.json`), descargada de su sitio web.
 
 No tiene relación con CIDOO. Úsalo bajo tu propio riesgo.
